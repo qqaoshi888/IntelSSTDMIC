@@ -412,6 +412,7 @@ void IntelSSTDMIC::publish() {
     setProperty("ImicStreams", st.imicStreams, 32);
     setProperty("WarmCleanups", st.warmCleanups, 32);
     setProperty("WarmCleanupMask", st.warmCleanupMask, 32);
+    setProperty("SliderGain", st.sliderGain, 32);
     setProperty("HookFills", st.fills, 64);
     setProperty("HookFrames", st.frames, 64);
     setProperty("HookCalls", st.hooks.calls, 32);

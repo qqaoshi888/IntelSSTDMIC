@@ -140,6 +140,18 @@ void DspAudioEngineManager::timerFired(OSObject *owner, IOTimerEventSource *) {
     if (self) self->processEvents();
 }
 
+void DspAudioEngineManager::sliderMoved() {
+    // Called on the sample copy thread: queue the publish and return immediately.
+    if (!loop || !host) return;
+    loop->runAction(OSMemberFunctionCast(IOWorkLoop::Action, this, &DspAudioEngineManager::publishSliderGain),
+                    this);
+}
+
+IOReturn DspAudioEngineManager::publishSliderGain(OSObject *, void *, void *, void *, void *) {
+    if (host) host->stateChanged();
+    return kIOReturnSuccess;
+}
+
 void DspAudioEngineManager::processEvents() {
     if (processing) return;
     processing = true;
@@ -220,6 +232,7 @@ DspAudioEngineManager::Status DspAudioEngineManager::status() const {
         s.imicStreams = result.engine->imicStreams();
         s.warmCleanups = result.engine->warmCleanups();
         s.warmCleanupMask = result.engine->warmCleanupMask();
+        s.sliderGain = result.engine->sliderGainQ16();
         s.layoutId = result.engine->layout().id;
         s.hooks = result.engine->hookStats();
     } else {

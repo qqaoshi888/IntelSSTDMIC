@@ -25,6 +25,9 @@ class IDspEventSink {
 public:
     virtual ~IDspEventSink() {}
     virtual void postDeviceEvent(DspDeviceEvent event, IOService *engine) = 0;
+    // Called from the capture path when the input volume slider moved. Implementations must hand the
+    // work off their own thread: the caller is the sample copy routine and may only do bookkeeping.
+    virtual void sliderMoved() {}
 };
 
 struct DspEngineContext {
@@ -80,6 +83,10 @@ public:
     virtual uint32_t warmCleanups() const = 0;
     virtual uint32_t warmCleanupMask() const = 0;
     virtual DspHookStats hookStats() const = 0;
+
+    // Gain taken from AppleHDA's own input volume control, in Q16. 0 when that control has not been
+    // read yet, could not be found, or the native fallback is in use.
+    virtual uint32_t sliderGainQ16() const { return 0; }
 
     // Executed by the manager's event loop, never on the AppleHDA thread.
     virtual void handleDeviceEvent(DspDeviceEvent event, IOService *engine) = 0;

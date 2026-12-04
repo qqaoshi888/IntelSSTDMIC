@@ -1,4 +1,5 @@
 #include "IntelDspAudioEngine.hpp"
+#include "BootArgs.hpp"
 #include "Regs.hpp"
 #include "IpcReplay.hpp"
 #include "IpcReplay2ch.hpp"
@@ -103,6 +104,13 @@ bool IntelDspAudioEngine::initialize(const DspEngineContext &ctx) {
     gainQ16 = (uint32_t)((uint64_t)(ctx.gainPercent ? ctx.gainPercent : cfg->gainPercent) * 65536 / 100);
     for (uint32_t i = 0; i < 8; i++) chanMap[i] = cfg->channelMap[i] & 3;
 
+    // -sstdmicgain is an explicit override, so it must win over whatever the slider says.
+    char gainArg[16] {};
+    if (BootArgs::find("sstdmicgain", gainArg, sizeof(gainArg)) && gainArg[0]) {
+        sliderEnabled = false;
+        log("input slider: disabled, -sstdmicgain=%s takes precedence", gainArg);
+    }
+
     if (!attach(ctx.pci)) {
         snprintf(errorText, sizeof(errorText), "BAR0 mapping failed");
         return false;
@@ -196,6 +204,158 @@ bool IntelDspAudioEngine::offersInternalMicSource(IOService *self) const {
     return found;
 }
 
+// ---- input gain from AppleHDA's own volume control ---------------------------------------------
+//
+// The macOS input slider is an AppleHDA IOAudioLevelControl published as a child of the very engine
+// this hook is called with. Because this engine only swaps the sample source, that control's value
+// never reaches the samples by itself - so it is read here and applied in the copy path. The scale
+// is 16.16 fixed point dB, so no floating point is needed, and none is allowed (no FPU in kernel).
+
+static constexpr uint32_t kCtrlTypeLevel  = 0x6C65766C;   // 'levl'
+static constexpr uint32_t kCtrlUsageInput = 0x696E7074;   // 'inpt'
+
+// 10^(db/20) in Q16, integer only. 10^(x/20) = 2^(x * log2(10)/20).
+static uint32_t dbToGainQ16(int32_t dbQ16) {
+    static const uint32_t kPow2[17] = {          // 2^(i/16) in Q16, i = 0..16
+        65536u, 68438u, 71468u, 74632u, 77936u, 81386u, 84990u, 88752u, 92682u,
+        96785u, 101070u, 105545u, 110218u, 115098u, 120194u, 125515u, 131072u,
+    };
+    const int64_t expQ16 = ((int64_t)dbQ16 * 10885) >> 16;   // 10885 = log2(10)/20 in Q16
+    const int32_t whole = (int32_t)(expQ16 >> 16);           // arithmetic shift -> floor
+    const uint32_t frac = (uint32_t)(expQ16 & 0xFFFF);
+    const uint32_t idx = frac >> 12;                          // 0..15
+    const uint32_t v = kPow2[idx] + (((kPow2[idx + 1] - kPow2[idx]) * (frac & 0x0FFF)) >> 12);
+
+    uint64_t q32 = (uint64_t)v << 16;                         // keep precision while shifting
+    if (whole >= 0) {
+        if (whole > 8) return 0xFFFFFFFFu;                    // +48 dB and beyond: clamp
+        q32 <<= whole;
+    } else {
+        if (whole < -16) return 1;
+        const uint32_t sh = (uint32_t)(-whole);
+        q32 = (q32 + (1ULL << (sh - 1))) >> sh;
+    }
+    const uint32_t r = (uint32_t)(q32 >> 16);
+    return r ? r : 1;
+}
+
+void IntelDspAudioEngine::resetSliderControls() {
+    for (uint32_t i = 0; i < sliderCtlCount; i++) OSSafeReleaseNULL(sliderCtl[i]);
+    sliderCtlCount = 0;
+    sliderMinValue = sliderMaxValue = 0;
+    sliderMinDBQ16 = sliderMaxDBQ16 = 0;
+    sliderRawValue = 0;
+    sliderQ16 = 0;
+    sliderScanned = false;
+}
+
+void IntelDspAudioEngine::scanSliderControls(IOService *self) {
+    OSIterator *kids = self ? self->getChildIterator(gIOServicePlane) : nullptr;
+    if (!kids) {
+        log("input slider: engine exposes no children -> layout gain");
+        return;
+    }
+    while (OSObject *o = kids->getNextObject()) {
+        IOService *svc = OSDynamicCast(IOService, o);
+        if (!svc) continue;
+        const OSMetaClass *mc = svc->getMetaClass();
+        const char *cn = mc ? mc->getClassName() : nullptr;
+        if (!cn || strcmp(cn, "IOAudioLevelControl") != 0) continue;
+        OSNumber *usage = OSDynamicCast(OSNumber, svc->getProperty("IOAudioControlUsage"));
+        if (!usage || usage->unsigned32BitValue() != kCtrlUsageInput) continue;
+        if (sliderCtlCount >= COUNT(sliderCtl)) break;
+
+        if (sliderCtlCount == 0) {
+            if (OSNumber *t = OSDynamicCast(OSNumber, svc->getProperty("IOAudioControlType")))
+                if (t->unsigned32BitValue() != kCtrlTypeLevel) continue;
+            if (OSNumber *n = OSDynamicCast(OSNumber, svc->getProperty("IOAudioLevelControlMinValue")))
+                sliderMinValue = n->unsigned32BitValue();
+            if (OSNumber *n = OSDynamicCast(OSNumber, svc->getProperty("IOAudioLevelControlMaxValue")))
+                sliderMaxValue = n->unsigned32BitValue();
+            if (OSNumber *n = OSDynamicCast(OSNumber, svc->getProperty("IOAudioLevelControlMinDB")))
+                sliderMinDBQ16 = (int32_t)(int64_t)n->unsigned64BitValue();
+            if (OSNumber *n = OSDynamicCast(OSNumber, svc->getProperty("IOAudioLevelControlMaxDB")))
+                sliderMaxDBQ16 = (int32_t)(int64_t)n->unsigned64BitValue();
+            if (sliderMaxValue <= sliderMinValue) {
+                log("input slider: control has no usable range (%u..%u) -> layout gain",
+                    sliderMinValue, sliderMaxValue);
+                sliderMinValue = sliderMaxValue = 0;
+                break;
+            }
+        }
+        svc->retain();
+        sliderCtl[sliderCtlCount++] = svc;
+    }
+    kids->release();
+
+    if (!sliderCtlCount) {
+        log("input slider: no input level control on this engine -> layout gain");
+        return;
+    }
+    log("input slider: %u control(s), %u..%u = %d.%02d..%d.%02d dB",
+        sliderCtlCount, sliderMinValue, sliderMaxValue,
+        (sliderMinDBQ16 * 100) >> 16, ((sliderMinDBQ16 * 100) >> 8) & 0xFF,
+        (sliderMaxDBQ16 * 100) >> 16, ((sliderMaxDBQ16 * 100) >> 8) & 0xFF);
+}
+
+uint32_t IntelDspAudioEngine::readSliderGainQ16() {
+    if (!sliderCtlCount || !sliderCtl[0]) return 0;
+    OSNumber *n = OSDynamicCast(OSNumber, sliderCtl[0]->getProperty("IOAudioControlValue"));
+    if (!n) return 0;
+    const uint32_t value = n->unsigned32BitValue();
+    sliderRawValue = value;
+
+    const int64_t span = (int64_t)sliderMaxValue - (int64_t)sliderMinValue;
+    if (span <= 0) return 0;
+    int64_t db = (int64_t)sliderMinDBQ16 +
+                 (((int64_t)value - (int64_t)sliderMinValue) *
+                  ((int64_t)sliderMaxDBQ16 - (int64_t)sliderMinDBQ16)) / span;
+    if (db >  ((int64_t) 48 << 16)) db = (int64_t) 48 << 16;   // sanity rails
+    if (db < -((int64_t) 60 << 16)) db = -((int64_t) 60 << 16);
+    return dbToGainQ16((int32_t)db);
+}
+
+void IntelDspAudioEngine::refreshSliderGain(IOService *self) {
+    if (!sliderEnabled) return;
+    if (!sliderScanned) {
+        sliderScanned = true;
+        scanSliderControls(self);
+        if (sliderCtlCount) {
+            sliderQ16 = readSliderGainQ16();
+            if (sliderQ16) sliderPublishPending = true;
+            log("input slider: value %u -> gain %u.%03ux", sliderRawValue,
+                sliderQ16 >> 16, ((uint64_t)sliderQ16 * 1000 >> 16) % 1000);
+        }
+    } else if (sliderCtlCount) {
+        const uint32_t g = readSliderGainQ16();
+        if (!g) {
+            sliderQ16 = 0;
+        } else if (g != sliderQ16) {
+            const uint32_t old = sliderQ16;
+            sliderQ16 = g;
+            sliderPublishPending = true;
+            // A drag produces a burst of changes; keep the log readable.
+            const uint32_t diff = g > old ? g - old : old - g;
+            if (old == 0 || diff > (old >> 5) || hookCalls - sliderLogTick > 128) {
+                sliderLogTick = hookCalls;
+                log("input slider: value %u -> gain %u.%03ux", sliderRawValue,
+                    g >> 16, ((uint64_t)g * 1000 >> 16) % 1000);
+            }
+        }
+    }
+
+    // publish() is the only writer of the SliderGain property and it runs on session and power
+    // transitions alone, which left the published value a whole session behind. Hand the notice to
+    // the manager instead of publishing here: this is the sample copy routine, and publish() sets
+    // ~70 properties. Rate limited so a drag cannot flood the manager.
+    const uint32_t kSliderPublishFills = 32;
+    if (sliderPublishPending && (uint32_t)(hookCalls - sliderPublishTick) >= kSliderPublishFills) {
+        sliderPublishTick = hookCalls;
+        sliderPublishPending = false;
+        if (events) events->sliderMoved();
+    }
+}
+
 bool IntelDspAudioEngine::isAlive() const {
     if (!bootDone || !memoryDecoded() || !inD0() || !dsp()) return false;
     uint32_t cs = d32(DSP::ADSPCS);
@@ -263,6 +423,7 @@ void IntelDspAudioEngine::releaseEngineCache() {
     OSSafeReleaseNULL(imicEngine);
     imicTagValue = 0;
     engineDesc = 0;
+    resetSliderControls();      // the controls belong to the engine that just went away
 }
 
 bool IntelDspAudioEngine::isOurStream(void *audioStream) const {
@@ -390,6 +551,10 @@ bool IntelDspAudioEngine::tryFillInput(IOService *self, const void *, void *dest
                                   IOAudioStream *stream) {
     if (!destBuf || !numFrames) return false;
     hookCalls++;
+
+    // The input slider has to work while audio is already flowing, so poll it a few times a second.
+    // The scan itself happens on the first call only, before any samples are needed.
+    if (((hookCalls & 0xF) == 0) || (!sliderScanned && self)) refreshSliderGain(self);
 
     // The first hook argument is AppleHDA's IOAudioEngine. Its native state is authoritative for
     // whether the engine is actually running; our own session flag may be behind PM transitions.
@@ -1187,7 +1352,7 @@ bool IntelDspAudioEngine::fillFromRing(void *destBuf, uint32_t firstFrame, uint3
     }
 
     const int32_t *src = reinterpret_cast<const int32_t *>(ringBuf.virt);
-    const uint32_t gain = gainQ16;
+    const uint32_t gain = effectiveGainQ16();
     uint32_t p = first;
     for (uint32_t i = 0; i < numFrames; i++) {
         uint32_t d = (W + engineRingFrames - p) % engineRingFrames;

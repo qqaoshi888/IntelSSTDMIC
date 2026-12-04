@@ -43,6 +43,7 @@ public:
         uint32_t imicStreams {0};
         uint32_t warmCleanups {0};
         uint32_t warmCleanupMask {0};
+        uint32_t sliderGain {0};
         uint32_t layoutId {0};
         DspHookStats hooks {};
         uint32_t eventsPosted {0};
@@ -60,6 +61,10 @@ public:
     void postDeviceEvent(DspDeviceEvent event, IOService *engine) override {
         postEvent(event, engine);
     }
+
+    // The engine calls this from the capture path, so only schedule; the publish itself runs on the
+    // work loop via publishSliderGain().
+    void sliderMoved() override;
 
     bool tryFillInput(IOService *self, const void *sampleBuf, void *destBuf,
                       UInt32 firstFrame, UInt32 numFrames,
@@ -87,6 +92,9 @@ private:
     static constexpr uint32_t kQueueSize = 32;
 
     static void timerFired(OSObject *owner, IOTimerEventSource *sender);
+    // Work-loop action scheduled by sliderMoved(); republishes the device properties so the
+    // SliderGain reading follows the slider without touching the registry from the copy path.
+    IOReturn publishSliderGain(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3);
     // Synchronous by default; -sstdmicasync keeps the old event-loop dispatch as a fallback.
     void dispatch(DspDeviceEvent type, IOService *engine);
     uint32_t postEvent(DspDeviceEvent type, IOService *engine);

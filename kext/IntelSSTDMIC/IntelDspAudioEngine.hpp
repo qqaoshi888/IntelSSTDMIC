@@ -38,6 +38,7 @@ public:
     uint32_t imicStreams() const override { return imicStreamCount; }
     uint32_t warmCleanups() const override { return warmCleanupCount; }
     uint32_t warmCleanupMask() const override { return warmCleanupMaskValue; }
+    uint32_t sliderGainQ16() const override { return sliderQ16; }
     DspHookStats hookStats() const override;
     bool tryFillInput(IOService *self, const void *sampleBuf, void *destBuf,
                       UInt32 firstFrame, UInt32 numFrames,
@@ -119,6 +120,29 @@ protected:
     IDspHost *host {nullptr};
     IDspEventSink *events {nullptr};
     uint32_t gainQ16 {1u << 16};
+
+    // The macOS input slider is AppleHDA's own IOAudioLevelControl, and this engine only swaps the
+    // sample source, so that control's value never reaches the samples by itself. Read it off the
+    // engine's children and apply it in the copy path; gainQ16 stays the layout / -sstdmicgain value.
+    void resetSliderControls();
+    void scanSliderControls(IOService *self);
+    void refreshSliderGain(IOService *self);
+    uint32_t readSliderGainQ16();
+    uint32_t effectiveGainQ16() const { return sliderQ16 ? sliderQ16 : gainQ16; }
+
+    IOService *sliderCtl[2] {};
+    uint32_t sliderCtlCount {0};
+    uint32_t sliderMinValue {0}, sliderMaxValue {0};
+    int32_t sliderMinDBQ16 {0}, sliderMaxDBQ16 {0};
+    uint32_t sliderRawValue {0};
+    volatile uint32_t sliderQ16 {0};
+    uint32_t sliderLogTick {0};
+    // publish() only runs on session/power transitions, so the published SliderGain used to trail
+    // the real one by a whole session. Kick a republish when the value moves, rate-limited so a
+    // drag cannot flood the registry from the audio thread.
+    uint32_t sliderPublishTick {0};
+    bool sliderPublishPending {false};
+    bool sliderScanned {false}, sliderEnabled {true};
     uint32_t chanMap[8] {0, 1, 2, 3};
 
     uint32_t captureIdx {6}, captureTag {7};
