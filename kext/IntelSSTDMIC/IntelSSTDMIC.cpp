@@ -114,10 +114,22 @@ uint32_t IntelSSTDMIC::nhltMicCount() {
         logLine("NHLT: %s", pe ? "no table" : "controller has no acpi-device");
         return 0;
     }
+    // NOTE: this is the channel count of the PDM array as declared by the endpoint's array type
+    // (e.g. planar 4 ch), not the number of microphones a layout builds a pipeline for. Layout
+    // micCount is a selection hint for pipeline width, so the two must never be compared.
     auto info = Nhlt::dmicInfo(static_cast<const uint8_t *>(t->getBytesNoCopy()), t->getLength());
-    logLine("NHLT: %u bytes, %u PDM mic(s), array type 0x%02x", t->getLength(), info.mics, info.arrayType);
+    logLine("NHLT: %u bytes, %u PDM array channel(s), array type 0x%02x",
+            t->getLength(), info.mics, info.arrayType);
     return info.mics;
 }
+
+const LayoutConfig *IntelSSTDMIC::layoutForSubsystem(uint16_t &subVendor, uint16_t &subDevice) {
+    const uint32_t sub = pci ? (uint32_t)pci->configRead32(kIOPCIConfigSubSystemVendorID) : 0;
+    subVendor = (uint16_t)(sub & 0xFFFF);
+    subDevice = (uint16_t)((sub >> 16) & 0xFFFF);
+    return registry.findBySubsystem(subVendor, subDevice);
+}
+
 const LayoutConfig *IntelSSTDMIC::selectLayout() {
     layoutDisabled = false;
     layoutRequested = false;
@@ -131,10 +143,8 @@ const LayoutConfig *IntelSSTDMIC::selectLayout() {
         // No boot argument: fall back to the layout that lists this machine's PCI subsystem ID.
         // Bootloaders do not always deliver -sstdmiclayout (the NVRAM variable can be written
         // without reaching the kernel argument block), so a known machine must not depend on it.
-        const uint32_t sub = pci ? (uint32_t)pci->configRead32(kIOPCIConfigSubSystemVendorID) : 0;
-        const uint16_t subVendor = (uint16_t)(sub & 0xFFFF);
-        const uint16_t subDevice = (uint16_t)((sub >> 16) & 0xFFFF);
-        if (const LayoutConfig *m = registry.findBySubsystem(subVendor, subDevice)) {
+        uint16_t subVendor = 0, subDevice = 0;
+        if (const LayoutConfig *m = layoutForSubsystem(subVendor, subDevice)) {
             layoutRequested = true;
             layoutAutoMatched = true;
             logLine("no -sstdmiclayout: layout %u (%s) matched PCI subsystem %04x:%04x",
@@ -186,19 +196,44 @@ const LayoutConfig *IntelSSTDMIC::selectLayout() {
         return p;
     }
 
-    // Auto: optional named layout/model first, then the detected platform default.
-    // With no named layout/model, the NHLT mic count picks among the platform's layouts (2-mic Comet
-    // Lake laptops get the 2 ch pipeline, 4-mic ones the 4 ch one); no usable NHLT = platform default.
+    // Auto: optional named layout/model first, then the machine's own identity, then the platform
+    // default. The subsystem id is the strongest signal available (two laptops can share a platform
+    // and a mic count but differ in codec and gain), so it is consulted before falling back to the
+    // NHLT mic count, which picks the first layout of that platform with a matching mic count;
+    // no usable NHLT = platform default.
     const LayoutConfig *p;
+    const char *autoWhy = "platform default";
     if (!profile[0] && !model[0]) {
-        uint32_t mics = nhltMicCount();
-        p = mics ? registry.defaultFor(platformFamily, mics) : registry.defaultFor(platformFamily);
+        uint16_t subVendor = 0, subDevice = 0;
+        if (const LayoutConfig *m = layoutForSubsystem(subVendor, subDevice)) {
+            p = m;
+            autoWhy = "PCI subsystem id";
+            layoutAutoMatched = true;
+        } else {
+            const uint32_t mics = nhltMicCount();
+            p = mics ? registry.defaultFor(platformFamily, mics) : registry.defaultFor(platformFamily);
+            autoWhy = mics ? "NHLT mic count" : "platform default";
+        }
     } else {
         p = registry.resolve(-1, profile[0] ? profile : nullptr, model[0] ? model : nullptr, platformFamily);
+        autoWhy = "profile/model";
+        // A name/model match is a fuzzy substring search, so a stale argument ("6", "840") can land
+        // on a layout that belongs to a different machine. Layouts that carry a subsystem id are
+        // that machine's: never lend them out on a name match. An explicit -sstdmiclayout=<id> is
+        // still honoured, because that is a deliberate override rather than an accident.
+        if (p && p->subsystemCount) {
+            uint16_t subVendor = 0, subDevice = 0;
+            const LayoutConfig *own = layoutForSubsystem(subVendor, subDevice);
+            if (!own || own->id != p->id) {
+                logLine("layout %u (%s) belongs to another PCI subsystem, this machine is %04x:%04x "
+                        "- ignoring the profile/model match", p->id, p->name, subVendor, subDevice);
+                p = &LayoutRegistry::none();
+            }
+        }
     }
     if (p && p->valid)
-        logLine("layout %u auto-selected (%s, %s, engine %s, firmware %s)",
-                p->id, p->name, platformTag(p->platform), p->engine, p->firmware);
+        logLine("layout %u auto-selected via %s (%s, %s, engine %s, firmware %s)",
+                p->id, autoWhy, p->name, platformTag(p->platform), p->engine, p->firmware);
     else
         logLine("no layout available for auto detection (profile '%s', model '%s') - native fallback",
                 profile, model);

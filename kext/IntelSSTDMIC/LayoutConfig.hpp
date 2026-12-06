@@ -23,6 +23,10 @@ struct LayoutConfig {
     PlatformFamily platform {PlatformFamily::Unknown};
     char engine[24] {};             // factory selector: "tgl", "cml", "adl"
 
+    // Selection hint only: how many microphones the pipeline behind this layout is built for.
+    // It is matched against the NHLT-reported count when auto has no better signal, but it is not
+    // the hardware's array size - an EliteBook 840 G6 reports a 4 ch PDM array and runs the 2 ch
+    // layout fine. Do not use it to verify a machine's identity.
     uint32_t micCount {2};
     uint32_t codecCount {0};
     char codecs[4][16] {};
