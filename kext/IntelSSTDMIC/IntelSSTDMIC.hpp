@@ -60,7 +60,7 @@ private:
     void detectPlatform(uint16_t device);
     const LayoutConfig *selectLayout();
     const LayoutConfig *layoutForSubsystem(uint16_t &subVendor, uint16_t &subDevice);
-    uint32_t nhltMicCount();     // PDM mics in the ACPI NHLT, 0 when unavailable
+    uint32_t nhltMicCount();     // PDM array channels in the ACPI NHLT, 0 when unavailable
     void joinPowerParent();
     bool memoryDecoded() const;
     bool inD0() const;

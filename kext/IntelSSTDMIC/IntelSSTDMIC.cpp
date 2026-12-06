@@ -114,8 +114,12 @@ uint32_t IntelSSTDMIC::nhltMicCount() {
         logLine("NHLT: %s", pe ? "no table" : "controller has no acpi-device");
         return 0;
     }
+    // NOTE: this is the channel count of the PDM array as declared by the endpoint's array type
+    // (e.g. planar 4 ch), not the number of microphones a layout builds a pipeline for. Layout
+    // micCount is a selection hint for pipeline width, so the two must never be compared.
     auto info = Nhlt::dmicInfo(static_cast<const uint8_t *>(t->getBytesNoCopy()), t->getLength());
-    logLine("NHLT: %u bytes, %u PDM mic(s), array type 0x%02x", t->getLength(), info.mics, info.arrayType);
+    logLine("NHLT: %u bytes, %u PDM array channel(s), array type 0x%02x",
+            t->getLength(), info.mics, info.arrayType);
     return info.mics;
 }
 
@@ -195,9 +199,8 @@ const LayoutConfig *IntelSSTDMIC::selectLayout() {
     // Auto: optional named layout/model first, then the machine's own identity, then the platform
     // default. The subsystem id is the strongest signal available (two laptops can share a platform
     // and a mic count but differ in codec and gain), so it is consulted before falling back to the
-    // NHLT mic count, which picks the first layout of that platform with a matching mic count
-    // (2-mic Comet Lake laptops get the 2 ch pipeline, 4-mic ones the 4 ch one); no usable NHLT =
-    // platform default.
+    // NHLT mic count, which picks the first layout of that platform with a matching mic count;
+    // no usable NHLT = platform default.
     const LayoutConfig *p;
     const char *autoWhy = "platform default";
     if (!profile[0] && !model[0]) {
@@ -207,13 +210,26 @@ const LayoutConfig *IntelSSTDMIC::selectLayout() {
             autoWhy = "PCI subsystem id";
             layoutAutoMatched = true;
         } else {
-            uint32_t mics = nhltMicCount();
+            const uint32_t mics = nhltMicCount();
             p = mics ? registry.defaultFor(platformFamily, mics) : registry.defaultFor(platformFamily);
             autoWhy = mics ? "NHLT mic count" : "platform default";
         }
     } else {
         p = registry.resolve(-1, profile[0] ? profile : nullptr, model[0] ? model : nullptr, platformFamily);
         autoWhy = "profile/model";
+        // A name/model match is a fuzzy substring search, so a stale argument ("6", "840") can land
+        // on a layout that belongs to a different machine. Layouts that carry a subsystem id are
+        // that machine's: never lend them out on a name match. An explicit -sstdmiclayout=<id> is
+        // still honoured, because that is a deliberate override rather than an accident.
+        if (p && p->subsystemCount) {
+            uint16_t subVendor = 0, subDevice = 0;
+            const LayoutConfig *own = layoutForSubsystem(subVendor, subDevice);
+            if (!own || own->id != p->id) {
+                logLine("layout %u (%s) belongs to another PCI subsystem, this machine is %04x:%04x "
+                        "- ignoring the profile/model match", p->id, p->name, subVendor, subDevice);
+                p = &LayoutRegistry::none();
+            }
+        }
     }
     if (p && p->valid)
         logLine("layout %u auto-selected via %s (%s, %s, engine %s, firmware %s)",
