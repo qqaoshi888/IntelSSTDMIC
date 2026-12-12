@@ -79,6 +79,8 @@ void IntelSSTDMIC::detectPlatform(uint16_t device) {
         case 0xA0C8: case 0x43C8:
             platformFamily = PlatformFamily::TigerLake; break;
         case 0x51C8: case 0x51CC: case 0x51C9: case 0x51CD:
+        case 0x51CA: case 0x51CB: case 0x51CE: case 0x51CF:
+            // Raptor Lake / RPL-P shares the ADL cAVS 2.5 DSP and sof-adl.ri firmware
             platformFamily = PlatformFamily::AlderLake; break;
         case 0x34C8:
             platformFamily = PlatformFamily::CometLake; break;
