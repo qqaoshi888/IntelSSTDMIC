@@ -11,7 +11,7 @@ class IOPCIDevice;
 class DspAudioEngineManager;
 class OSArray;
 
-#define kIntelSSTDMICVersion "1.0.6"
+#define kIntelSSTDMICVersion "1.0.7"
 
 class IntelSSTDMIC : public IOService, public IDspHost {
     OSDeclareDefaultStructors(IntelSSTDMIC)
