@@ -148,9 +148,8 @@ bool IntelDspAudioEngine::ownsEngine(IOService *self) const {
 // Accept that engine, but only when no dedicated IMic engine exists on the machine: systems that do
 // have one keep the strict match (and their line-in stays native).
 bool IntelDspAudioEngine::hasImicEngine() const {
-    if (imicScanDone) return imicPresent;
-    imicScanDone = true;
-    imicPresent = false;
+    if (imicPresent) return true;
+    if (imicScanDone) return false;
 
     OSDictionary *match = IOService::serviceMatching("AppleHDAEngineInput");
     if (!match) return false;
@@ -158,20 +157,35 @@ bool IntelDspAudioEngine::hasImicEngine() const {
     match->release();
     if (!it) return false;
 
+    bool found = false;
     while (IOService *svc = OSDynamicCast(IOService, it->getNextObject())) {
         OSString *d = OSDynamicCast(OSString, svc->getProperty("IOAudioEngineDescription"));
-        if (d && d->isEqualTo("DevShortNameIMic")) { imicPresent = true; break; }
+        if (d && d->isEqualTo("DevShortNameIMic")) { found = true; break; }
     }
     it->release();
-    IOLog("IntelSSTDMIC: internal mic engine scan: IMic engine %s\n", imicPresent ? "present" : "absent");
-    return imicPresent;
+    if (found) {
+        imicPresent = true;
+        imicScanDone = true;
+        IOLog("IntelSSTDMIC: internal mic engine scan: IMic engine present\n");
+    } else if (allowImicNegativeCache) {
+        // Only cache the absence of DevShortNameIMic once AppleHDA engines have finished booting
+        // and started running; caching false during initHardware poisons later checks before
+        // AppleHDAEngineInput services finish registering in IORegistry.
+        imicScanDone = true;
+        IOLog("IntelSSTDMIC: internal mic engine scan: IMic engine absent\n");
+    }
+    return found;
 }
 
 bool IntelDspAudioEngine::isInternalMicEngine(IOService *self) const {
     if (!self) return false;
     OSString *desc = OSDynamicCast(OSString, self->getProperty("IOAudioEngineDescription"));
     if (desc) {
-        if (desc->isEqualTo("DevShortNameIMic")) return true;
+        if (desc->isEqualTo("DevShortNameIMic")) {
+            imicPresent = true;
+            imicScanDone = true;
+            return true;
+        }
         if (desc->isEqualTo("DevShortNameIn")) return !hasImicEngine() && offersInternalMicSource(self);
     }
     // Some codec layouts (e.g. X1C Gen10, ALC287 + AppleALC layout 13/21) create input engines
@@ -590,6 +604,10 @@ void IntelDspAudioEngine::handleDeviceEvent(DspDeviceEvent event, IOService *eng
             if (!active && noteEngine(engine)) initializeDsp();
             break;
         case DspDeviceEvent::Start:
+            if (!imicPresent) {
+                allowImicNegativeCache = true;
+                imicScanDone = false;
+            }
             if (noteEngine(engine)) startSession(engine);
             break;
         case DspDeviceEvent::Stop:
@@ -645,6 +663,7 @@ bool IntelDspAudioEngine::tryFillInput(IOService *self, const void *, void *dest
         if (OSNumber *state = OSDynamicCast(OSNumber, self->getProperty("IOAudioEngineState")))
             nativeRunning = state->unsigned32BitValue() != 0;
     }
+    if (nativeRunning && !imicPresent) allowImicNegativeCache = true;
 
     __sync_add_and_fetch(&inFlight, 1);
     bool streamOurs = isOurStream(stream);
