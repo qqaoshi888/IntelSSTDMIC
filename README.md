@@ -163,6 +163,7 @@ Built-in layouts (built from `Layouts/Layouts.plist`):
 | 4 | Alder Lake | 2 | `adl` | ADL-P/U/M/S DMIC |
 | 5 | Comet Lake | 2 | `cml` | Lenovo XiaoXin Pro 13 2020 (2 DMIC, ALC257), see [docs/XIAOXIN-PRO13.md](docs/XIAOXIN-PRO13.md) |
 | 6 | Comet Lake | 2 | `cml` | HP EliteBook 840 G6 (2 DMIC, ALC215), see [docs/HP-ELITEBOOK-840G6.md](docs/HP-ELITEBOOK-840G6.md) |
+| 7 | Alder Lake | 2 | `adl` | Lenovo XiaoXin Pro 16 IRH8 (2 DMIC, ALC257, subsystem `17aa:3846`), see [docs/XIAOXIN-PRO16.md](docs/XIAOXIN-PRO16.md) |
 
 Schema (`Layouts.plist`):
 
