@@ -3,7 +3,12 @@
 #include <stdint.h>
 
 struct IpcMsg { uint32_t cmd; uint16_t words; uint16_t patch; const uint32_t *data; const char *name; };
-enum : uint16_t { kPatchNone = 0, kPatchPcmParams = 1 };
+enum : uint16_t { kPatchNone = 0, kPatchPcmParams = 1, kPatchDaiConfig = 2 };
+
+// DAI_CONFIG (sof_ipc_dai_config + sof_ipc_dai_dmic_params) layout, word index into the full
+// message incl. 8-byte header:
+//  [21] num_pdm_active        [31] pdm[0].id (lo16) | enable_mic_a (hi16)
+enum { kDaiConfigNumPdm = 21, kDaiConfigPdmId = 31 };
 
 // STREAM_PCM_PARAMS layout (word index into the full message incl. 8-byte header):
 //  [2] comp_id (host PCM6C = 0x32)   [8] buffer.phy_addr (page table, <4 GB)

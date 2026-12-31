@@ -69,7 +69,7 @@ static const uint32_t ipc_teardown_7[] = { 0x0000000c, 0x30110000, 0x00000039 };
 static const IpcMsg kIpc_setup[] = {
   { 0x30100000, 12, kPatchNone, ipc_setup_0, "TPLG_PIPE_NEW" },
   { 0x30010000, 24, kPatchNone, ipc_setup_1, "TPLG_COMP_NEW" },
-  { 0x80010000, 54, kPatchNone, ipc_setup_2, "DAI_CONFIG" },
+  { 0x80010000, 54, kPatchDaiConfig, ipc_setup_2, "DAI_CONFIG" },
   { 0x30200000, 11, kPatchNone, ipc_setup_3, "TPLG_BUFFER_NEW" },
   { 0x30010000, 51, kPatchNone, ipc_setup_4, "TPLG_COMP_NEW" },
   { 0x50030000, 53, kPatchNone, ipc_setup_5, "COMP_SET_DATA" },

@@ -1404,6 +1404,10 @@ bool IntelDspAudioEngine::replay(const IpcMsg *list, uint32_t count, const char 
             buf[kPcmParamSize] = kRingBytes;
             buf[kPcmParamTagCh] = (srcChannels << 16) | captureTag;
             buf[kPcmParamPeriod] = kPeriodBytes;
+        } else if (m.patch == kPatchDaiConfig && m.words > kDaiConfigPdmId) {
+            // Let a layout move the DMIC array to the other PDM controller (default PDM0). Only
+            // pdm[0].id changes; enable_mic_a/b and everything else stay as captured.
+            buf[kDaiConfigPdmId] = (buf[kDaiConfigPdmId] & 0xFFFF0000u) | (cfg->pdmCtrlId & 0xFFFFu);
         }
         if (!ipcSend(buf, m.words, reply, 5)) {
             char what[48];

@@ -114,6 +114,7 @@ def main():
             f.write(f"        p.sourceRate = {u32(dsp, 'sourceRate', 48000)};\n")
             f.write(f"        p.sourceChannels = {u32(dsp, 'sourceChannels', 4)};\n")
             f.write(f"        p.sourceBits = {u32(dsp, 'sourceBits', 32)};\n")
+            f.write(f"        p.pdmCtrlId = {u32(dsp, 'pdmCtrlId', 0)};\n")
             f.write(f"        p.gainPercent = {u32(dsp, 'gain', 100)};\n")
             f.write(f"        p.outputChannels = {u32(hda, 'outputChannels', 2)};\n")
             for n, value in enumerate(maps[:8]):

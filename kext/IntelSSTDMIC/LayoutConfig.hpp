@@ -39,6 +39,10 @@ struct LayoutConfig {
     uint32_t sourceRate {48000};
     uint32_t sourceChannels {4};
     uint32_t sourceBits {32};
+    // PDM controller the DMIC array is wired to: 0 = PDM0 (default on most machines), 1 = PDM1.
+    // Some Lenovo Comet Lake boards connect their 2-mic array to PDM1; the DAI_CONFIG replay then
+    // has to name controller 1 or the DSP captures silence from the unconnected PDM0.
+    uint32_t pdmCtrlId {0};
     uint32_t gainPercent {100};
 
     // HDA engine geometry / advertised formats
